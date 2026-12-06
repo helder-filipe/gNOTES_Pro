@@ -82,7 +82,7 @@ function gValidate(op) {
   if(!/^[A-Za-z0-9_-]{1,100}$/.test(String(op.note.ID||'')))throw Error('Identificador de nota inválido.');
   if(!Number.isInteger(op.baseVersion)||op.baseVersion<0)throw Error('Versão de origem inválida.');
   if(!String(op.note.Titulo||'').trim()||String(op.note.Titulo).length>500)throw Error('O título é obrigatório e deve ter até 500 caracteres.');
-  if(!String(op.note.Conteudo||'').trim()||String(op.note.Conteudo).length>40000)throw Error('A ideia é obrigatória e deve ter até 40 000 caracteres.');
+  if(String(op.note.Conteudo||'').length>40000)throw Error('A ideia deve ter até 40 000 caracteres.');
   for(const f of G_FIELDS)if(op.note[f]!=null&&typeof op.note[f]==='object')throw Error('Campo inválido: '+f);
   for(const f of G_FIELDS)if(String(op.note[f]||'').length>40000)throw Error('Campo demasiado longo: '+f);
   if(!['Rascunho','Concluída'].includes(op.note.Estado))throw Error('Estado inválido.');
