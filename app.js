@@ -119,11 +119,12 @@ async function fetchCover(replaceExisting=false,includeTitle=false){
     const result=await GNotesMetadata.lookup(url);
     if(result.image)await GNotesMetadata.validateImage(result.image);
     if(request!==coverRequest||!editing||$('editor-form')!==form||$('f-url').value!==value)return;
+    if(result.cropped&&initialImage){status.textContent='Só foi encontrada uma miniatura recortada. A capa atual foi preservada.';return;}
     if(image.value===initialImage&&result.image)image.value=result.image;
     const host=new URL(url).hostname.replace(/^www\./,'');
     if(includeTitle&&title.value===initialTitle&&(!initialTitle.trim()||initialTitle===host)&&result.title)title.value=result.title;
     form.dispatchEvent(new Event('input',{bubbles:true}));
-    status.textContent=result.image?'Capa obtida. Guarda a nota para a sincronizar.':'Este endereço não disponibilizou uma capa. Podes indicar uma imagem manualmente.';
+    status.textContent=result.cropped?'O Instagram só disponibilizou uma miniatura recortada. Podes indicar uma imagem completa manualmente.':result.image?'Capa obtida. Guarda a nota para a sincronizar.':'Este endereço não disponibilizou uma capa. Podes indicar uma imagem manualmente.';
   }catch(error){if(request===coverRequest&&editing&&$('editor-form')===form&&$('f-url').value===value)status.textContent=error.message;}
 }
 
@@ -151,6 +152,7 @@ async function fetchReaderCover(){
     const result=await GNotesMetadata.lookup(source);
     if(!result.image)throw Error('O site não disponibilizou uma imagem. Em sites como o Instagram, o acesso pode estar bloqueado.');
     await GNotesMetadata.validateImage(result.image);
+    if(result.cropped&&originalImage)throw Error('Só foi encontrada uma miniatura recortada. A capa atual foi preservada; podes indicar outra imagem no editor.');
     if(editing&&selected===id)throw Error('A nota está a ser editada. Usa o botão de capa no editor.');
     await transaction(s=>{
       const latest=s.notes[id];
@@ -158,7 +160,7 @@ async function fetchReaderCover(){
       C.enqueue(s,{...latest,UrlImagem:result.image,DataAtualizacao:new Date().toISOString()});
     });
     renderList();
-    if(!editing&&selected===id){renderReader();$('reader-cover-status').textContent='Capa atualizada e guardada. O título foi mantido.';}
+    if(!editing&&selected===id){renderReader();$('reader-cover-status').textContent=result.cropped?'Capa guardada, mas o Instagram só disponibilizou uma miniatura recortada.':'Capa atualizada e guardada. O título foi mantido.';}
     run(sync);
   }catch(error){message(error.message);}
   finally{coverJobs.delete(id);}

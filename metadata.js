@@ -24,30 +24,43 @@
       const canonical='https://www.instagram.com'+parsed.pathname.replace(/\/?$/,'/');
       const endpoint=new URL('https://api.microlink.io/');
       endpoint.searchParams.set('url',canonical);
-      endpoint.searchParams.set('data.postImage.selector','article img[src], main article img[src]');
-      endpoint.searchParams.set('data.postImage.attr','src');
-      endpoint.searchParams.set('data.postImage.type','image');
-      endpoint.searchParams.set('data.ogImage.selector','meta[property="og:image"]');
-      endpoint.searchParams.set('data.ogImage.attr','content');
-      endpoint.searchParams.set('data.ogImage.type','image');
-      try{
-        const response=await fetcher(endpoint.href,{signal:AbortSignal.timeout(12000),referrerPolicy:'no-referrer',credentials:'omit'});
+      const selector='article img[src], main article img[src]';
+      for(const [field,sel,attr,type] of [
+        ['postImage',selector,'src','image'],
+        ['postSrcset',selector,'srcset','string'],
+        ['ogImage','meta[property="og:image"]','content','image'],
+        ['twitterImage','meta[name="twitter:image"]','content','image']
+      ]){
+        endpoint.searchParams.set('data.'+field+'.selector',sel);
+        endpoint.searchParams.set('data.'+field+'.attr',attr);
+        endpoint.searchParams.set('data.'+field+'.type',type);
+      }
+      const candidates=new Map();let title='';
+      const add=(value,width=0)=>{
+        const safe=publicUrl(value?.url||value);if(!safe)return;
+        const u=new URL(safe), stp=u.searchParams.get('stp')||'';
+        const cropped=/(?:^|_)c\d+\.\d+\.\d+\.\d+[a-z]?(?:_|$)/i.test(stp);
+        const size=stp.match(/(?:^|_)s(\d+)x(\d+)/i);
+        const score=(cropped?-100000:0)+Math.min(10000,Number(width)||Number(size?.[1])||0);
+        if(!candidates.has(safe)||candidates.get(safe).score<score)candidates.set(safe,{image:safe,cropped,score});
+      };
+      const collect=async address=>{
+        const response=await fetcher(address,{signal:AbortSignal.timeout(12000),referrerPolicy:'no-referrer',credentials:'omit'});
         if(!response.ok)throw Error('Serviço indisponível');
-        const json=await response.json();
-        if(json.status!=='success')throw Error('Sem metadados');
-        const data=json.data||{};
-        const candidates=[data.postImage,data.ogImage,data.image].map(item=>publicUrl(item?.url||item)).filter(Boolean);
-        for(const candidate of [...new Set(candidates)]){
-          try{await validateImage(candidate);return {title:String(data.title||'').slice(0,500),image:candidate};}catch{}
-        }
-        // The metadata service can re-serve a public image that blocks direct loading.
-        for(const [field,item] of [['postImage',data.postImage],['ogImage',data.ogImage],['image',data.image]]){
-          if(!publicUrl(item?.url||item))continue;
-          const proxy=new URL(endpoint.href);proxy.searchParams.set('embed',field+'.url');
-          try{await validateImage(proxy.href);return {title:String(data.title||'').slice(0,500),image:proxy.href};}catch{}
-        }
-      }catch{}
-      // Fall back to the original metadata lookup if the post-specific extraction fails.
+        const json=await response.json();if(json.status!=='success')throw Error('Sem metadados');
+        const data=json.data||{};title=title||String(data.title||'').slice(0,500);
+        for(const item of [data.postImage,data.ogImage,data.twitterImage,data.image])add(item,item?.width);
+        const srcset=typeof data.postSrcset==='string'?data.postSrcset:'';
+        for(const match of srcset.matchAll(/(https?:\/\/[^\s,]+)\s+(\d+)(?:w|x)(?:\s*,|$)/g))add(match[1],Number(match[2]));
+      };
+      try{await collect(endpoint.href);}catch{}
+      if(![...candidates.values()].some(c=>!c.cropped)){
+        try{await collect('https://api.microlink.io/?url='+encodeURIComponent(canonical));}catch{}
+      }
+      for(const candidate of [...candidates.values()].sort((a,b)=>b.score-a.score).slice(0,8)){
+        try{await validateImage(candidate.image,root.Image,5000);return {title,image:candidate.image,cropped:candidate.cropped};}catch{}
+      }
+      throw Error('Não foi possível obter uma capa do Instagram. Podes indicar manualmente o endereço de uma imagem completa.');
     }
     try {
       const endpoint=id?'https://www.youtube.com/oembed?format=json&url='+encodeURIComponent(url):'https://api.microlink.io/?url='+encodeURIComponent(url);
