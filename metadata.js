@@ -19,6 +19,36 @@
     const url=publicUrl(value);if(!url)throw Error('Usa uma ligação pública http ou https.');
     if(/\.(png|jpe?g|webp|gif|avif)(?:$|[?#])/i.test(url))return {title:'',image:url};
     const id=youtubeId(url), fallback=id?'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg':'';
+    const parsed=new URL(url), isPost=/(^|\.)instagram\.com$/i.test(parsed.hostname)&&/^\/p\/[^/]+\/?$/.test(parsed.pathname);
+    if(isPost){
+      const canonical='https://www.instagram.com'+parsed.pathname.replace(/\/?$/,'/');
+      const endpoint=new URL('https://api.microlink.io/');
+      endpoint.searchParams.set('url',canonical);
+      endpoint.searchParams.set('data.postImage.selector','article img[src], main article img[src]');
+      endpoint.searchParams.set('data.postImage.attr','src');
+      endpoint.searchParams.set('data.postImage.type','image');
+      endpoint.searchParams.set('data.ogImage.selector','meta[property="og:image"]');
+      endpoint.searchParams.set('data.ogImage.attr','content');
+      endpoint.searchParams.set('data.ogImage.type','image');
+      try{
+        const response=await fetcher(endpoint.href,{signal:AbortSignal.timeout(12000),referrerPolicy:'no-referrer',credentials:'omit'});
+        if(!response.ok)throw Error('Serviço indisponível');
+        const json=await response.json();
+        if(json.status!=='success')throw Error('Sem metadados');
+        const data=json.data||{};
+        const candidates=[data.postImage,data.ogImage,data.image].map(item=>publicUrl(item?.url||item)).filter(Boolean);
+        for(const candidate of [...new Set(candidates)]){
+          try{await validateImage(candidate);return {title:String(data.title||'').slice(0,500),image:candidate};}catch{}
+        }
+        // The metadata service can re-serve a public image that blocks direct loading.
+        for(const [field,item] of [['postImage',data.postImage],['ogImage',data.ogImage],['image',data.image]]){
+          if(!publicUrl(item?.url||item))continue;
+          const proxy=new URL(endpoint.href);proxy.searchParams.set('embed',field+'.url');
+          try{await validateImage(proxy.href);return {title:String(data.title||'').slice(0,500),image:proxy.href};}catch{}
+        }
+      }catch{}
+      // Fall back to the original metadata lookup if the post-specific extraction fails.
+    }
     try {
       const endpoint=id?'https://www.youtube.com/oembed?format=json&url='+encodeURIComponent(url):'https://api.microlink.io/?url='+encodeURIComponent(url);
       const response=await fetcher(endpoint,{signal:AbortSignal.timeout(12000),referrerPolicy:'no-referrer',credentials:'omit'});
