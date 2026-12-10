@@ -10,7 +10,7 @@ let storageFault=false;
 function load(){try {const raw=localStorage.getItem(STORAGE);return raw?C.upgrade(JSON.parse(raw)):C.empty();}catch(e){storageFault=true;return C.empty();}}
 let state=load(),view='all',category='',selected=null,editing=false,editBaseVersion=0,draftKey='',dirty=false,draftTimer,toastTimer,readingStart=0;
 let endpoint=localStorage.getItem('gnotes_v3_endpoint')||DEFAULT_ENDPOINT;
-let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false,remoteNotes=null;const noteErrors=new Map();
+let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false,remoteNotes=null;const noteErrors=new Map();let serverDiagnostics=0;
 let syncBusy=false,protocolReady=false,syncError='',legacy=false,reviewSession=null,historyItems=[];
 const labels={all:'Todas as notas',drafts:'Por desenvolver',pinned:'Fixadas',graph:'Mapa de ligações',review:'Rever ideias',stats:'A minha atividade',trash:'Lixo'};
 const date=s=>s?new Intl.DateTimeFormat('pt-PT',{day:'numeric',month:'short'}).format(new Date(s)||new Date()):'Sem data';
@@ -286,7 +286,7 @@ async function saveNote(){
   await transaction(s=>{if(s.conflicts[note.ID])throw Error('Resolve primeiro o conflito desta nota.');const current=s.notes[note.ID];if(current&&Number(current.Version)!==editBaseVersion){s.conflicts[note.ID]={local:note,remote:current,message:'A nota mudou enquanto escrevias.'};s.notes[note.ID]=note;conflict=true;}else C.enqueue(s,note);delete s.drafts[draftKey];});
   dirty=false;editing=false;clearTimeout(draftTimer);clearTimeout(coverTimer);draftKey='';document.body.classList.remove('zen');renderList();renderReader();toast(conflict?'A tua versão foi preservada. Resolve o conflito para continuar.':demo?'Nota guardada na biblioteca de exemplo.':'Nota guardada neste dispositivo.');if(!conflict)run(sync);
 }
-async function apiGet(params={}){const u=new URL(endpoint);u.searchParams.set('v','3');u.searchParams.set('_',Date.now());Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,v));const response=await fetch(u,{cache:'no-store',signal:AbortSignal.timeout(25000),referrerPolicy:'no-referrer'});if(!response.ok)throw Error('Não foi possível ler o Google Sheets.');return response.json();}
+async function apiGet(params={}){const u=new URL(endpoint);u.searchParams.set('v','3');u.searchParams.set('_',Date.now());Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,v));const response=await fetch(u,{cache:'no-store',signal:AbortSignal.timeout(60000),referrerPolicy:'no-referrer'});if(!response.ok)throw Error('Não foi possível ler o Google Sheets.');return response.json();}
 function scheduleSync(delay=15000){
   clearTimeout(syncTimer);
   if(demo||storageFault||document.hidden||navigator.onLine===false)return;
@@ -304,14 +304,14 @@ async function sync(manual=false){
     let payload=await apiGet(!manual&&remoteRevision?{revision:remoteRevision}:{});legacy=Array.isArray(payload);protocolReady=payload.protocol==='gnotes/3';
     if(legacy){await transaction(s=>C.merge(s,payload));syncError='';return;}
     if(!protocolReady||(!Array.isArray(payload.notes)&&!(payload.unchanged&&remoteRevision&&payload.revision===remoteRevision)))throw Error(payload.message||'O Apps Script ainda não está preparado para esta versão.');
-    snapshotReady=payload.snapshotVersion===1;syncError='';
+    snapshotReady=payload.snapshotVersion===1;serverDiagnostics=payload.writeDiagnostics||0;syncError='';
     if(Array.isArray(payload.notes)){remoteNotes=payload.notes.map(C.normalize);await transaction(s=>C.merge(s,payload.notes));remoteRevision=payload.revision||'';}else await transaction(s=>{s.lastSync=new Date().toISOString();});
     let sent=0;const blocked=new Set();let rejected='';
     while(sent<50){state=load();const op=state.queue.find(o=>!blocked.has(o.note.ID));if(!op)break;
-      try{await fetch(endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({protocol:'gnotes/3',...op}),signal:AbortSignal.timeout(25000),referrerPolicy:'no-referrer'});}catch(e){/* An interrupted response is ambiguous: read the receipt before retrying. */}
-      let receipt;
-      for(let i=0;i<3;i++){payload=await apiGet({operationId:op.operationId});receipt=payload.receipt;if(receipt)break;if(i<2)await new Promise(r=>setTimeout(r,700*(i+1)));}
-      if(!receipt){blocked.add(op.note.ID);rejected='Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
+      try{await fetch(endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({protocol:'gnotes/3',...op}),signal:AbortSignal.timeout(60000),referrerPolicy:'no-referrer'});}catch(e){/* An interrupted response is ambiguous: read the receipt before retrying. */}
+      let receipt,writeError='';
+      for(let i=0;i<3;i++){try{payload=await apiGet({operationId:op.operationId});receipt=payload.receipt;writeError=payload.writeError||payload.message||'';if(receipt||payload.writeError)break;}catch(e){writeError=e.message||'Falha na leitura da confirmação.';}if(i<2)await new Promise(r=>setTimeout(r,1000*(i+1)));}
+      if(!receipt){blocked.add(op.note.ID);rejected=writeError||'Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
       if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);rejected=receipt.message||'O servidor rejeitou uma nota.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
       noteErrors.delete(op.note.ID);if(Array.isArray(payload.notes))remoteNotes=payload.notes.map(C.normalize);await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});remoteRevision=payload.revision||'';sent++;
     }
@@ -320,7 +320,7 @@ async function sync(manual=false){
   };
   try{if(navigator.locks)await navigator.locks.request(STORAGE+'-sync',perform);else await perform();}
   catch(e){failed=true;syncError=e.name==='TimeoutError'?'A ligação demorou demasiado. As alterações continuam guardadas neste dispositivo.':e.message||'Sem ligação. As alterações continuam guardadas neste dispositivo.';}
-  finally{syncBusy=false;syncFailures=failed?Math.min(syncFailures+1,4):0;renderStatus();const changed=previousNotes!==JSON.stringify(state.notes);if(changed){renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();if(view==='graph')renderGraph();}if(manual)toast(syncError|| (state.queue.length?'Ainda existem alterações por enviar.':Object.keys(state.conflicts).length?'Existem conflitos por resolver.':'Sincronização concluída.'));const again=syncAgain;syncAgain=false;scheduleSync(again&&!failed?500:failed?Math.min(120000,15000*2**syncFailures):15000);}
+  finally{syncBusy=false;syncFailures=failed?Math.min(syncFailures+1,4):0;renderStatus();const changed=previousNotes!==JSON.stringify(state.notes);if(changed){renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();if(view==='graph')renderGraph();}if($('sync-center-dialog')?.open)paintSyncCenter();if(manual)toast(syncError|| (state.queue.length?'Ainda existem alterações por enviar.':Object.keys(state.conflicts).length?'Existem conflitos por resolver.':'Sincronização concluída.'));const again=syncAgain;syncAgain=false;scheduleSync(again&&!failed?500:failed?Math.min(120000,15000*2**syncFailures):15000);}
 }
 async function updateNote(id,patch){await transaction(s=>{const n=s.notes[id];if(!n)throw Error('Nota não encontrada.');C.enqueue(s,{...n,...patch,DataAtualizacao:new Date().toISOString()});});renderList();if(!editing)renderReader();run(sync);}
 async function trashNote(){const n=state.notes[selected];if(!n)return;if(!await confirmAction('Mover esta nota para o lixo?',`“${n.Titulo}” ficará disponível no lixo e poderá ser restaurada.`,'Mover para o lixo'))return;await updateNote(n.ID,{DeletedAt:new Date().toISOString()});toast('Nota movida para o lixo.');}
@@ -367,7 +367,7 @@ function paintSyncCenter(){
   const missing=remoteNotes?local.filter(n=>!remote.has(n.ID)):[];
   const pending=new Set(state.queue.map(o=>o.note.ID));
   const affected=Object.values(state.notes).filter(n=>pending.has(n.ID)||state.conflicts[n.ID]||missing.some(m=>m.ID===n.ID));
-  target.innerHTML='<p>Notas locais: <strong>'+local.length+'</strong> · Notas no servidor: <strong>'+(remoteNotes?remoteNotes.filter(n=>!n.DeletedAt).length:'Por verificar')+'</strong></p><p>Ausentes no servidor: '+(remoteNotes?missing.length:'Por verificar')+' · Notas por enviar: '+pending.size+' · Conflitos: '+Object.keys(state.conflicts).length+'</p><p>'+esc(syncError||'')+'</p>'+affected.map(n=>'<div class="history-entry"><strong>'+esc(n.Titulo)+'</strong><p>'+esc([missing.some(m=>m.ID===n.ID)?'Ausente no servidor':'',pending.has(n.ID)?'Por enviar':'',state.conflicts[n.ID]?'Conflito':'',noteErrors.get(n.ID)||''].filter(Boolean).join(' · '))+'</p><button type="button" data-sync-open="'+esc(n.ID)+'">Abrir nota</button></div>').join('');
+  target.innerHTML='<p>Diagnóstico do servidor: '+(serverDiagnostics===2?'Atualizado (v2)':'Versão anterior ou ainda não verificada')+'</p><p>Notas locais: <strong>'+local.length+'</strong> · Notas no servidor: <strong>'+(remoteNotes?remoteNotes.filter(n=>!n.DeletedAt).length:'Por verificar')+'</strong></p><p>Ausentes no servidor: '+(remoteNotes?missing.length:'Por verificar')+' · Notas por enviar: '+pending.size+' · Conflitos: '+Object.keys(state.conflicts).length+'</p><p>'+esc(syncError||'')+'</p>'+affected.map(n=>'<div class="history-entry"><strong>'+esc(n.Titulo)+'</strong><p>'+esc([missing.some(m=>m.ID===n.ID)?'Ausente no servidor':'',pending.has(n.ID)?'Por enviar':'',state.conflicts[n.ID]?'Conflito':'',noteErrors.get(n.ID)||''].filter(Boolean).join(' · '))+'</p><button type="button" data-sync-open="'+esc(n.ID)+'">Abrir nota</button></div>').join('');
 }
 async function syncCenter(){
   if($('settings-dialog').open)$('settings-dialog').close();

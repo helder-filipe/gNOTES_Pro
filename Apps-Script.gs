@@ -65,8 +65,9 @@ function doGet(e) {
     if(params.v!=='3')return gJSON(notes.filter(n=>!n.DeletedAt));
     const snapshot=JSON.stringify(notes);
     const revision=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,snapshot,Utilities.Charset.UTF_8));
-    const result={protocol:GNOTES.PROTOCOL,snapshotVersion:1,revision:revision,receipt:gReceipt(params.operationId,notes),serverTime:new Date().toISOString()};
+    const result={protocol:GNOTES.PROTOCOL,snapshotVersion:1,writeDiagnostics:2,revision:revision,receipt:gReceipt(params.operationId,notes),serverTime:new Date().toISOString()};
     if(params.revision===revision&&!params.operationId&&!params.historyId){result.unchanged=true;return gJSON(result);}
+    if(params.operationId&&!result.receipt){const err=CacheService.getScriptCache().get('gnotes_error_'+params.operationId);if(err)result.writeError=err;}
     result.notes=notes;
     if(params.historyId){const history=gInternal(GNOTES.HISTORY,[],false);result.history=[];if(history&&history.getLastRow()>1){const rows=history.getDataRange().getDisplayValues();const fields=rows[0];result.history=rows.slice(1).filter(row=>String(row[0])===String(params.historyId)).slice(-30).reverse().map(row=>{const note={};fields.forEach((f,i)=>note[f]=row[i]);return note;});}}
     return gJSON(result);
@@ -97,6 +98,7 @@ function doPost(e) {
   try {
     if(!e||!e.postData||e.postData.contents.length>250000)throw Error('Pedido inválido ou demasiado grande.');
     op=JSON.parse(e.postData.contents);gValidate(op);lock.waitLock(20000);
+    const cache=CacheService.getScriptCache();cache.remove('gnotes_error_'+op.operationId);
     const sheet=gNotesSheet();let data=gRead(sheet);const previous=data.notes.find(x=>x.note.ID===String(op.note.ID));
     const receipt=gReceipt(op.operationId,data.notes.map(x=>x.note));if(receipt)return gJSON(receipt);
     if((previous?previous.note.Version:0)!==op.baseVersion){const remote=previous?previous.note:null;gRecord(op,'conflict',remote,'A nota foi alterada noutro dispositivo.');SpreadsheetApp.flush();return gJSON({status:'conflict',note:remote,message:'A nota foi alterada noutro dispositivo.'});}
@@ -115,7 +117,7 @@ function doPost(e) {
     const formulas=previous?range.getFormulas()[0]:[];
     data.fields.forEach((f,i)=>{if(f)values[i]=gCell(note[f]);else if(formulas[i])values[i]=formulas[i];});
     // Store note fields as literal strings, including Markdown and formula-like text.
-    data.fields.forEach((f,i)=>{if(f)range.getCell(1,i+1).setNumberFormat('@');});
+    const formats=range.getNumberFormats()[0];data.fields.forEach((f,i)=>{if(f)formats[i]='@';});range.setNumberFormats([formats]);
     range.setValues([values]);SpreadsheetApp.flush();
     gRecord(op,'success',note,'');SpreadsheetApp.flush();
     return gJSON({status:'success',note:note,version:note.Version});
@@ -129,6 +131,7 @@ function doPost(e) {
         try{gValidate(op);}catch(validation){gRecord(op,'error',null,validation.message);SpreadsheetApp.flush();}
       }catch(ignored){}
     }
+    if(op&&/^[A-Za-z0-9_-]{8,100}$/.test(op.operationId||'')){try{CacheService.getScriptCache().put('gnotes_error_'+op.operationId,String(error.message).slice(0,2000),600);}catch(ignored){}}
     return gJSON({status:'error',message:error.message});
   }
   finally { if(lock.hasLock())lock.releaseLock(); }
