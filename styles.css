@@ -19,3 +19,6 @@ html[data-theme=sepia]{color-scheme:light;--bg:#efe5d3;--surface:#fff8e9;--surfa
 /* More room for note thumbnails on wide screens, without changing mobile navigation. */
 @media(min-width:1151px){body:not(.zen) .split{grid-template-columns:minmax(350px,420px) minmax(0,1fr)}}
 .cover-frame .cover{margin-inline:auto;height:auto;width:auto;object-fit:contain}
+
+/* Visual Markdown table editor */
+.table-editor-dialog{max-width:980px}.table-editor-grid{overflow:auto;max-height:48dvh;margin:16px 0}.table-editor-grid table{border-collapse:collapse;width:100%}.table-editor-grid td,.table-editor-grid th{padding:4px;border:1px solid var(--line);min-width:135px}.table-editor-grid input,.table-editor-grid select{width:100%;min-width:125px}.table-editor-grid tbody tr:first-child{background:var(--bg);font-weight:700}.table-actions{flex-wrap:wrap}.markdown sup,.markdown sub{font-size:.75em}.markdown u{text-decoration:underline}

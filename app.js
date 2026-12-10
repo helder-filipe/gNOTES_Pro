@@ -200,7 +200,7 @@ async function openEditor(note,recover=true){
   $('reader').innerHTML=`<div class="reader-toolbar"><div class="button-row"><button class="quiet" data-action="close-editor">← Voltar</button><span class="status">${state.notes[selected]?'Editar nota':'Nova ideia'}</span></div><button class="primary" data-action="save">Guardar nota</button></div>
   <form id="editor-form" class="editor"><label for="f-title" class="muted">Título da ideia</label><input id="f-title" class="editor-title" required maxlength="500" placeholder="Uma ideia começa aqui…" value="${esc(note.Titulo)}">
   <label for="f-url" class="muted" style="margin-top:14px">Ligação URL (opcional)</label><textarea id="f-url" rows="2" placeholder="Um endereço por linha">${esc(note.UrlMedia)}</textarea>
-  <div class="editor-tools"><button type="button" data-format="bold" title="Negrito"><b>B</b></button><button type="button" data-format="italic" title="Itálico"><i>I</i></button><button type="button" data-format="heading">H2</button><button type="button" data-format="quote">Citação</button><button type="button" data-format="list">Lista</button><button type="button" data-format="link">[[ Ligação ]]</button><button type="button" data-action="preview">Pré-visualizar</button><small id="word-count">${words(note)} palavras</small></div>
+  <div class="editor-tools"><button type="button" data-format="bold" title="Negrito"><b>B</b></button><button type="button" data-format="italic" title="Itálico"><i>I</i></button><button type="button" data-format="underline" title="Sublinhado"><u>U</u></button><button type="button" data-format="strike" title="Rasurado"><s>S</s></button><button type="button" data-format="sup" title="Expoente">x<sup>2</sup></button><button type="button" data-format="sub" title="Índice inferior">x<sub>2</sub></button><button type="button" data-format="code" title="Código">Code</button><button type="button" data-format="h1">H1</button><button type="button" data-format="h3">H3</button><button type="button" data-format="numbered">1. Lista</button><button type="button" data-format="check">☐ Lista</button><button type="button" data-format="rule">―</button><button type="button" data-format="table">▦ Tabela</button><button type="button" data-format="heading">H2</button><button type="button" data-format="quote">Citação</button><button type="button" data-format="list">Lista</button><button type="button" data-format="link">[[ Ligação ]]</button><button type="button" data-action="preview">Pré-visualizar</button><small id="word-count">${words(note)} palavras</small></div>
   <label for="f-content" class="muted" style="margin-top:14px">Ideia em Markdown (opcional)</label><textarea id="f-content" class="editor-content" maxlength="40000" placeholder="Explica a ideia com as tuas palavras. Escreve [[ para ligar outra nota.">${esc(note.Conteudo)}</textarea><div id="link-suggestions" class="autocomplete" hidden></div><div id="editor-preview" class="markdown" hidden></div>
   <div id="editor-quality">${qualityPanel(note)}</div><div class="cover-controls"><button type="button" data-action="cover">Obter capa da ligação</button><button type="button" data-action="repair-cover">Procurar outra capa</button><small id="cover-status" role="status">YouTube ou Microlink consultam a ligação pública. A imagem atual é preservada.</small><div id="cover-preview"></div></div><div class="metadata-grid"><label>Estado<select id="f-status">${options(['Rascunho','Concluída'],note.Estado||'Rascunho')}</select></label><label>Tipo de nota<select id="f-type">${options(['Captura rápida','Nota de leitura','Nota permanente','Mapa de conteúdo'],note.Tipo||'Nota permanente')}</select></label><label>Categoria<input id="f-category" list="category-options" value="${esc(note.Categoria)}"></label><label>Etiquetas<input id="f-tags" placeholder="escrita, aprendizagem" value="${esc(note.Tags)}"></label></div>
   <datalist id="category-options">${[...new Set(active().map(n=>n.Categoria).filter(Boolean))].map(cat=>`<option value="${esc(cat)}"></option>`).join('')}</datalist>
@@ -215,7 +215,67 @@ async function openEditor(note,recover=true){
 async function newNote(){await openEditor(C.normalize({ID:C.uid(),Estado:'Rascunho',Tipo:'Nota permanente'}));}
 function autocomplete(){const input=$('f-content'),before=input.value.slice(0,input.selectionStart),match=before.match(/\[\[([^\]\n]*)$/),el=$('link-suggestions');if(!match){el.hidden=true;return;}const suggestions=C.search(active().filter(n=>n.ID!==selected),match[1]).slice(0,6);el.hidden=!suggestions.length;el.innerHTML=suggestions.map(n=>`<button type="button" data-insert-link="${esc(n.ID)}">${esc(n.Titulo)}</button>`).join('');}
 function insertLink(id){const input=$('f-content'),before=input.value.slice(0,input.selectionStart),start=before.lastIndexOf('[[');if(start<0)return;let end=input.selectionStart;if(input.value.slice(end,end+2)===']]')end+=2;const str='[['+id+'|'+state.notes[id].Titulo+']]';input.setRangeText(str,start,end,'end');$('link-suggestions').hidden=true;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();}
-function format(type){const input=$('f-content'),start=input.selectionStart,end=input.selectionEnd,[a,b]=({bold:['**','**'],italic:['*','*'],heading:['\n## ',''],quote:['\n> ',''],list:['\n- ',''],link:['[[',']]']})[type];input.setRangeText(a+input.value.slice(start,end)+b,start,end,'select');input.focus();if(type==='link')input.setSelectionRange(start+2,start+2);input.dispatchEvent(new Event('input',{bubbles:true}));}
+function format(type){
+  const input=$('f-content');if(!input)return;
+  if(type==='table')return tableEditor(input);
+  const start=input.selectionStart,end=input.selectionEnd,selection=input.value.slice(start,end);
+  const pair=({bold:['**','**'],italic:['*','*'],underline:['<u>','</u>'],strike:['~~','~~'],sup:['<sup>','</sup>'],sub:['<sub>','</sub>'],code:['\x60','\x60'],h1:['\n# ',''],heading:['\n## ',''],h3:['\n### ',''],quote:['\n> ',''],list:['\n- ',''],numbered:['\n1. ',''],check:['\n- [ ] ',''],rule:['\n\n---\n\n',''],link:['[[',']]']})[type];
+  if(!pair)return;const [left,right]=pair;
+  input.setRangeText(left+selection+right,start,end,'end');input.focus();
+  input.setSelectionRange(start+left.length,start+left.length+selection.length);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+function tableEditor(input){
+  const original=input.value, cursor=input.selectionStart, selectionEnd=input.selectionEnd;
+  const lines=original.split('\n'), lineIndex=original.slice(0,cursor).split('\n').length-1;
+  const splitRow=line=>line.trim().replace(/^\|/,'').replace(/(?<!\\)\|$/,'').split(/(?<!\\)\|/).map(x=>x.trim());
+  const isRow=line=>!!line&&/^\s*\|/.test(line)&&splitRow(line).length>0;
+  const isDivider=line=>isRow(line)&&splitRow(line).every(x=>/^:?-{3,}:?$/.test(x));
+  let first=lineIndex,last=lineIndex, start=cursor,end=selectionEnd, rows=[['Coluna 1','Coluna 2'],['',''],['','']], align=['left','left'], existing=false;
+  if(isRow(lines[lineIndex])){
+    while(first>0&&isRow(lines[first-1]))first--;
+    while(last+1<lines.length&&isRow(lines[last+1]))last++;
+    if(last>first&&isDivider(lines[first+1])){
+      existing=true;start=lines.slice(0,first).join('\n').length+(first?1:0);end=start+lines.slice(first,last+1).join('\n').length;
+      rows=[splitRow(lines[first]),...lines.slice(first+2,last+1).map(splitRow)];
+      align=splitRow(lines[first+1]).map(x=>x.startsWith(':')&&x.endsWith(':')?'center':x.endsWith(':')?'right':'left');
+      const width=Math.max(align.length,...rows.map(r=>r.length));rows=rows.map(r=>Array.from({length:width},(_,i)=>r[i]||''));align=Array.from({length:width},(_,i)=>align[i]||'left');
+    }
+  }
+  const dialog=document.createElement('dialog');dialog.className='table-editor-dialog';
+  dialog.innerHTML='<div class="dialog-heading"><h2>Editor de tabelas</h2><button type="button" data-table-command="cancel" aria-label="Fechar">✕</button></div><div class="dialog-body"><p>Escreve nas células. Seleciona uma célula para inserir ou eliminar linhas e colunas.</p><div class="button-row table-actions"><button type="button" data-table-command="row-before">+ Linha acima</button><button type="button" data-table-command="row-after">+ Linha abaixo</button><button type="button" data-table-command="row-delete">− Linha</button><button type="button" data-table-command="col-before">+ Coluna à esquerda</button><button type="button" data-table-command="col-after">+ Coluna à direita</button><button type="button" data-table-command="col-delete">− Coluna</button><button type="button" data-table-command="transpose">Transpor</button><button type="button" data-table-command="clear">Limpar célula</button></div><div class="table-editor-grid"></div><p>O alinhamento é definido por coluna. A primeira linha é o cabeçalho.</p><div class="button-row"><button type="button" class="primary" data-table-command="apply">Inserir / atualizar tabela</button><button type="button" data-table-command="cancel">Cancelar</button></div></div>';
+  document.body.append(dialog);let selectedRow=1,selectedCol=0;
+  const grid=dialog.querySelector('.table-editor-grid');
+  function render(){
+    grid.innerHTML='<table><thead><tr>'+align.map((v,c)=>'<th><select aria-label="Alinhamento da coluna '+(c+1)+'" data-align="'+c+'">'+['left','center','right'].map((x,i)=>'<option value="'+x+'" '+(v===x?'selected':'')+'>'+['Esquerda','Centro','Direita'][i]+'</option>').join('')+'</select></th>').join('')+'</tr></thead><tbody>'+rows.map((r,i)=>'<tr>'+r.map((v,j)=>'<td><input aria-label="'+(i===0?'Cabeçalho':'Linha '+i)+', coluna '+(j+1)+'" data-r="'+i+'" data-c="'+j+'" value="'+esc(v.replace(/\\\|/g,'|'))+'"></td>').join('')+'</tr>').join('')+'</tbody></table>';
+  }
+  grid.addEventListener('focusin',e=>{if(e.target.hasAttribute('data-r')){selectedRow=+e.target.dataset.r;selectedCol=+e.target.dataset.c;}});
+  grid.addEventListener('input',e=>{if(e.target.hasAttribute('data-r'))rows[+e.target.dataset.r][+e.target.dataset.c]=e.target.value.replace(/(?<!\\)\|/g,'\\|');});
+  grid.addEventListener('change',e=>{if(e.target.hasAttribute('data-align'))align[+e.target.dataset.align]=e.target.value;});
+  dialog.addEventListener('click',e=>{
+    const command=e.target.closest('[data-table-command]')?.dataset.tableCommand;if(!command)return;
+    const blank=()=>Array(align.length).fill('');
+    if(command==='cancel'){dialog.close();return;}
+    if(command==='apply'){
+      if(input.value!==original||$('f-content')!==input){toast('O editor mudou. Abre novamente a tabela.');dialog.close();return;}
+      const line=r=>'| '+r.map(x=>String(x).replace(/\r?\n/g,' ').replace(/(?<!\\)\|/g,'\\|')).join(' | ')+' |';
+      const md=[line(rows[0]),line(align.map(x=>x==='center'?':---:':x==='right'?'---:':':---')),...rows.slice(1).map(line)].join('\n');
+      const before=existing?'':(start===0?'':'\n\n'),after=existing?'':'\n\n';
+      if(original.length-(end-start)+before.length+md.length+after.length>40000){toast('A nota ultrapassa 40 000 caracteres.');return;}
+      input.setRangeText(before+md+after,start,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));dialog.close();return;
+    }
+    if(command==='row-before'&&rows.length<100)rows.splice(Math.max(1,selectedRow),0,blank());
+    if(command==='row-after'&&rows.length<100)rows.splice(selectedRow+1,0,blank());
+    if(command==='row-delete'&&selectedRow>0&&rows.length>1)rows.splice(selectedRow,1);
+    if(command==='col-before'&&align.length<30){rows.forEach(r=>r.splice(selectedCol,0,''));align.splice(selectedCol,0,'left');}
+    if(command==='col-after'&&align.length<30){rows.forEach(r=>r.splice(selectedCol+1,0,''));align.splice(selectedCol+1,0,'left');}
+    if(command==='col-delete'&&align.length>1){rows.forEach(r=>r.splice(selectedCol,1));align.splice(selectedCol,1);}
+    if(command==='transpose'&&rows.length<=30){rows=align.map((_,c)=>rows.map(r=>r[c]));align=Array(rows[0].length).fill('left');}
+    if(command==='clear')rows[selectedRow][selectedCol]='';
+    selectedRow=Math.min(selectedRow,rows.length-1);selectedCol=Math.min(selectedCol,align.length-1);render();grid.querySelector('[data-r="'+selectedRow+'"][data-c="'+selectedCol+'"]')?.focus();
+  });
+  dialog.addEventListener('close',()=>{dialog.remove();if($('f-content')===input)input.focus();},{once:true});render();dialog.showModal();
+}
 async function saveNote(){
   if(!editing||!$('editor-form').reportValidity())return;
   const note=gather();if(!note.Titulo.trim())return toast('Escreve um título antes de guardar.');
