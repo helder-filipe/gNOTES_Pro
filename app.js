@@ -10,7 +10,7 @@ let storageFault=false;
 function load(){try {const raw=localStorage.getItem(STORAGE);return raw?C.upgrade(JSON.parse(raw)):C.empty();}catch(e){storageFault=true;return C.empty();}}
 let state=load(),view='all',category='',selected=null,editing=false,editBaseVersion=0,draftKey='',dirty=false,draftTimer,toastTimer,readingStart=0;
 let endpoint=localStorage.getItem('gnotes_v3_endpoint')||DEFAULT_ENDPOINT;
-let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false,remoteNotes=null;const noteErrors=new Map();let serverDiagnostics=0;
+let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false,remoteNotes=null;const noteErrors=new Map();let serverDiagnostics=0,syncJob=null,syncProgress=null;
 let syncBusy=false,protocolReady=false,syncError='',legacy=false,reviewSession=null,historyItems=[];
 const labels={all:'Todas as notas',drafts:'Por desenvolver',pinned:'Fixadas',graph:'Mapa de ligações',review:'Rever ideias',stats:'A minha atividade',trash:'Lixo'};
 const date=s=>s?new Intl.DateTimeFormat('pt-PT',{day:'numeric',month:'short'}).format(new Date(s)||new Date()):'Sem data';
@@ -292,12 +292,17 @@ function scheduleSync(delay=15000){
   if(demo||storageFault||document.hidden||navigator.onLine===false)return;
   syncTimer=setTimeout(()=>run(()=>sync()),delay);
 }
-async function sync(manual=false){
+function sync(manual=false){
+  if(syncJob)return syncJob;
+  syncJob=syncCycle(manual).finally(()=>{syncJob=null;});return syncJob;
+}
+function showSyncProgress(){if($('sync-center-dialog')?.open)paintSyncCenter();}
+async function syncCycle(manual=false){
   if(storageFault||demo){renderStatus();return;}
   if(syncBusy){syncAgain=true;return;}
   clearTimeout(syncTimer);
   if(navigator.onLine===false){syncError='Sem Internet. As alterações permanecem neste dispositivo.';renderStatus();return;}
-  lastSyncAttempt=Date.now();syncBusy=true;renderStatus();
+  lastSyncAttempt=Date.now();syncBusy=true;syncProgress={total:state.queue.length,processed:0,confirmed:0,conflicts:0,failed:0,current:'A consultar o servidor…',phase:'running'};renderStatus();showSyncProgress();
   const previousNotes=JSON.stringify(state.notes);
   let failed=false;
   const perform=async()=>{
@@ -307,20 +312,27 @@ async function sync(manual=false){
     snapshotReady=payload.snapshotVersion===1;serverDiagnostics=payload.writeDiagnostics||0;syncError='';
     if(Array.isArray(payload.notes)){remoteNotes=payload.notes.map(C.normalize);await transaction(s=>C.merge(s,payload.notes));remoteRevision=payload.revision||'';}else await transaction(s=>{s.lastSync=new Date().toISOString();});
     let sent=0;const blocked=new Set();let rejected='';
-    while(sent<50){state=load();const op=state.queue.find(o=>!blocked.has(o.note.ID));if(!op)break;
+    const initialIds=new Set(state.queue.map(o=>o.operationId));syncProgress.total=initialIds.size;showSyncProgress();
+    const attempts=new Map();
+    while(true){state=load();const op=state.queue.find(o=>!blocked.has(o.note.ID));if(!op)break;
+      if(!initialIds.has(op.operationId)){initialIds.add(op.operationId);syncProgress.total++;}
+      syncProgress.current=op.note.Titulo||op.note.ID;showSyncProgress();
+      if(navigator.onLine===false)throw Error('Sem Internet. O envio será retomado quando a ligação regressar.');
+      attempts.set(op.operationId,(attempts.get(op.operationId)||0)+1);
       try{await fetch(endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({protocol:'gnotes/3',...op}),signal:AbortSignal.timeout(60000),referrerPolicy:'no-referrer'});}catch(e){/* An interrupted response is ambiguous: read the receipt before retrying. */}
       let receipt,writeError='';
       for(let i=0;i<3;i++){try{payload=await apiGet({operationId:op.operationId});receipt=payload.receipt;writeError=payload.writeError||payload.message||'';if(receipt||payload.writeError)break;}catch(e){writeError=e.message||'Falha na leitura da confirmação.';}if(i<2)await new Promise(r=>setTimeout(r,1000*(i+1)));}
-      if(!receipt){blocked.add(op.note.ID);rejected=writeError||'Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
-      if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);rejected=receipt.message||'O servidor rejeitou uma nota.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
-      noteErrors.delete(op.note.ID);if(Array.isArray(payload.notes))remoteNotes=payload.notes.map(C.normalize);await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});remoteRevision=payload.revision||'';sent++;
+      if(!receipt){if(!writeError&&attempts.get(op.operationId)<2){syncProgress.current='A repetir: '+op.note.Titulo;showSyncProgress();await new Promise(r=>setTimeout(r,1500));continue;}blocked.add(op.note.ID);syncProgress.failed++;syncProgress.processed++;rejected=writeError||'Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';noteErrors.set(op.note.ID,rejected);sent++;showSyncProgress();continue;}
+      if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);syncProgress.failed++;syncProgress.processed++;rejected=receipt.message||'O servidor rejeitou uma nota.';noteErrors.set(op.note.ID,rejected);sent++;showSyncProgress();continue;}
+      noteErrors.delete(op.note.ID);if(Array.isArray(payload.notes))remoteNotes=payload.notes.map(C.normalize);await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});remoteRevision=payload.revision||'';sent++;syncProgress.processed++;if(receipt.status==='success')syncProgress.confirmed++;else syncProgress.conflicts++;showSyncProgress();
+      await new Promise(r=>setTimeout(r,0));
     }
     if(rejected)throw Error(rejected+' As restantes notas foram processadas quando possível.');
-    if(sent>=50&&state.queue.length)syncAgain=true;
+    
   };
   try{if(navigator.locks)await navigator.locks.request(STORAGE+'-sync',perform);else await perform();}
   catch(e){failed=true;syncError=e.name==='TimeoutError'?'A ligação demorou demasiado. As alterações continuam guardadas neste dispositivo.':e.message||'Sem ligação. As alterações continuam guardadas neste dispositivo.';}
-  finally{syncBusy=false;syncFailures=failed?Math.min(syncFailures+1,4):0;renderStatus();const changed=previousNotes!==JSON.stringify(state.notes);if(changed){renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();if(view==='graph')renderGraph();}if($('sync-center-dialog')?.open)paintSyncCenter();if(manual)toast(syncError|| (state.queue.length?'Ainda existem alterações por enviar.':Object.keys(state.conflicts).length?'Existem conflitos por resolver.':'Sincronização concluída.'));const again=syncAgain;syncAgain=false;scheduleSync(again&&!failed?500:failed?Math.min(120000,15000*2**syncFailures):15000);}
+  finally{syncBusy=false;syncProgress.phase=failed||state.queue.length||Object.keys(state.conflicts).length?'incomplete':'done';syncProgress.current='';syncFailures=failed?Math.min(syncFailures+1,4):0;renderStatus();const changed=previousNotes!==JSON.stringify(state.notes);if(changed){renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();if(view==='graph')renderGraph();}if($('sync-center-dialog')?.open)paintSyncCenter();if(manual)toast(syncError|| (state.queue.length?'Ainda existem alterações por enviar.':Object.keys(state.conflicts).length?'Existem conflitos por resolver.':'Sincronização concluída.'));const again=syncAgain;syncAgain=false;scheduleSync(again&&!failed?500:failed?Math.min(120000,15000*2**syncFailures):15000);}
 }
 async function updateNote(id,patch){await transaction(s=>{const n=s.notes[id];if(!n)throw Error('Nota não encontrada.');C.enqueue(s,{...n,...patch,DataAtualizacao:new Date().toISOString()});});renderList();if(!editing)renderReader();run(sync);}
 async function trashNote(){const n=state.notes[selected];if(!n)return;if(!await confirmAction('Mover esta nota para o lixo?',`“${n.Titulo}” ficará disponível no lixo e poderá ser restaurada.`,'Mover para o lixo'))return;await updateNote(n.ID,{DeletedAt:new Date().toISOString()});toast('Nota movida para o lixo.');}
@@ -362,6 +374,8 @@ async function capture(){const url=urlSafe($('capture-url').value);if(!url)retur
 async function connect(){const value=$('endpoint').value.trim();let url;try{url=new URL(value);}catch{return toast('Introduz o endereço da aplicação Web.');}if(url.protocol!=='https:'||url.hostname!=='script.google.com'||!/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))return toast('Usa o endereço /exec da aplicação Web do Google Apps Script.');if(demo)return toast('A ligação está desativada na biblioteca de exemplo. Abre a tua biblioteca para configurar.');if(value!==endpoint&&state.queue.length)return toast('Envia ou recupera as alterações pendentes antes de mudar de ligação.');if(value!==endpoint&&Object.keys(state.notes).length){if(!await confirmAction('Mudar de biblioteca?','Será descarregada uma cópia completa antes de abrir os dados do novo endereço.','Guardar cópia e mudar'))return;backup();await transaction(s=>Object.assign(s,C.empty()));}endpoint=value;remoteRevision='';snapshotReady=false;remoteNotes=null;noteErrors.clear();localStorage.setItem('gnotes_v3_endpoint',value);legacy=false;protocolReady=false;await sync();}
 function paintSyncCenter(){
   const target=$('sync-center-content');if(!target)return;
+  const btn=$('sync-center-refresh');if(btn){btn.disabled=syncBusy;btn.textContent=syncBusy?'A sincronizar…':'Sincronizar agora';}
+  const p=$('sync-center-progress');if(p){const x=syncProgress;p.hidden=!x;if(x){const done=x.phase==='done',total=Math.max(x.total,x.processed),pct=total?Math.round(100*x.processed/total):done?100:0;p.innerHTML='<p role="status"><strong>'+esc(x.phase==='running'?'Sincronização em curso':done?'Sincronização concluída':'Sincronização com pendências')+'</strong></p><progress style="width:100%" max="100" value="'+pct+'"></progress><p>'+x.processed+' / '+total+' operações processadas ('+pct+'%) · '+x.confirmed+' confirmadas · '+x.failed+' falhadas · '+x.conflicts+' conflitos</p><p>'+esc(x.current||'')+'</p>';}}
   const remote=new Map((remoteNotes||[]).map(n=>[n.ID,n]));
   const local=Object.values(state.notes).filter(n=>!n.DeletedAt);
   const missing=remoteNotes?local.filter(n=>!remote.has(n.ID)):[];
