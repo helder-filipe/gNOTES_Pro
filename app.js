@@ -10,6 +10,7 @@ let storageFault=false;
 function load(){try {const raw=localStorage.getItem(STORAGE);return raw?C.upgrade(JSON.parse(raw)):C.empty();}catch(e){storageFault=true;return C.empty();}}
 let state=load(),view='all',category='',selected=null,editing=false,editBaseVersion=0,draftKey='',dirty=false,draftTimer,toastTimer,readingStart=0;
 let endpoint=localStorage.getItem('gnotes_v3_endpoint')||DEFAULT_ENDPOINT;
+let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0;
 let syncBusy=false,protocolReady=false,syncError='',legacy=false,reviewSession=null,historyItems=[];
 const labels={all:'Todas as notas',drafts:'Por desenvolver',pinned:'Fixadas',graph:'Mapa de ligações',review:'Rever ideias',stats:'A minha atividade',trash:'Lixo'};
 const date=s=>s?new Intl.DateTimeFormat('pt-PT',{day:'numeric',month:'short'}).format(new Date(s)||new Date()):'Sem data';
@@ -40,7 +41,8 @@ function seed(){
 function renderStatus(){
   const pending=state.queue.length,conflicts=Object.keys(state.conflicts).length;
   $('sync-label').textContent=demo?'Biblioteca de exemplo':syncBusy?'A verificar sincronização…':conflicts?`${conflicts} conflito(s) por resolver`:pending?`${pending} alteração(ões) por enviar`:legacy?'Ligação precisa de atualização':syncError?'Sem ligação · cópia local':protocolReady?'Sincronização confirmada':'Guardado neste dispositivo';
-  $('sync-dot').classList.toggle('ready',!pending&&!syncError&&(protocolReady||demo));
+  $('sync-dot').classList.toggle('ready',!pending&&!conflicts&&!syncError&&!syncBusy&&(protocolReady||demo));
+  const indicator=$('sync-label').closest('button');if(indicator)indicator.title='Sincronizar agora'+(state.lastSync?' · Última leitura: '+new Date(state.lastSync).toLocaleString('pt-PT'):'');
   const b=$('connection-banner');b.hidden=demo||(!legacy&&!syncError&&!conflicts&&!storageFault);
   b.replaceChildren();
   if(!b.hidden){b.append(document.createTextNode(storageFault?'Não foi possível ler o armazenamento local. Não serão feitas gravações.':conflicts?'Há versões diferentes da mesma nota. Abre a nota assinalada para preservar ambas ou escolher a versão do servidor.':legacy?'As notas estão disponíveis. Atualiza o Apps Script para ativar a nova sincronização; as alterações ficam guardadas neste dispositivo.':syncError));const btn=document.createElement('button');btn.dataset.action='settings';btn.textContent='Ver ligação';b.append(btn);}
@@ -285,26 +287,41 @@ async function saveNote(){
   dirty=false;editing=false;clearTimeout(draftTimer);clearTimeout(coverTimer);draftKey='';document.body.classList.remove('zen');renderList();renderReader();toast(conflict?'A tua versão foi preservada. Resolve o conflito para continuar.':demo?'Nota guardada na biblioteca de exemplo.':'Nota guardada neste dispositivo.');if(!conflict)run(sync);
 }
 async function apiGet(params={}){const u=new URL(endpoint);u.searchParams.set('v','3');u.searchParams.set('_',Date.now());Object.entries(params).forEach(([k,v])=>u.searchParams.set(k,v));const response=await fetch(u,{cache:'no-store',signal:AbortSignal.timeout(25000),referrerPolicy:'no-referrer'});if(!response.ok)throw Error('Não foi possível ler o Google Sheets.');return response.json();}
-async function sync(){
-  if(syncBusy||storageFault)return;if(demo){renderStatus();return;}
-  syncBusy=true;renderStatus();
+function scheduleSync(delay=15000){
+  clearTimeout(syncTimer);
+  if(demo||storageFault||document.hidden||navigator.onLine===false)return;
+  syncTimer=setTimeout(()=>run(()=>sync()),delay);
+}
+async function sync(manual=false){
+  if(storageFault||demo){renderStatus();return;}
+  if(syncBusy){syncAgain=true;return;}
+  clearTimeout(syncTimer);
+  if(navigator.onLine===false){syncError='Sem Internet. As alterações permanecem neste dispositivo.';renderStatus();return;}
+  lastSyncAttempt=Date.now();syncBusy=true;renderStatus();
+  const previousNotes=JSON.stringify(state.notes);
+  let failed=false;
   const perform=async()=>{
     let payload=await apiGet();legacy=Array.isArray(payload);protocolReady=payload.protocol==='gnotes/3';
     if(legacy){await transaction(s=>C.merge(s,payload));syncError='';return;}
     if(!protocolReady||!Array.isArray(payload.notes))throw Error(payload.message||'O Apps Script ainda não está preparado para esta versão.');
     syncError='';await transaction(s=>C.merge(s,payload.notes));
-    let sent=0;
-    while(sent<50){state=load();const op=state.queue[0];if(!op)break;
+    let sent=0;const blocked=new Set();let rejected='';
+    while(sent<50){state=load();const op=state.queue.find(o=>!blocked.has(o.note.ID));if(!op)break;
       try{await fetch(endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({protocol:'gnotes/3',...op}),signal:AbortSignal.timeout(25000),referrerPolicy:'no-referrer'});}catch(e){/* An interrupted response is ambiguous: read the receipt before retrying. */}
       let receipt;
       for(let i=0;i<3;i++){payload=await apiGet({operationId:op.operationId});receipt=payload.receipt;if(receipt)break;if(i<2)await new Promise(r=>setTimeout(r,700*(i+1)));}
       if(!receipt)throw Error('A gravação ainda não foi confirmada. A alteração continua guardada e será tentada novamente.');
+      if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);rejected=receipt.message||'O servidor rejeitou uma nota.';sent++;continue;}
       await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});sent++;
+    }
+    if(rejected)throw Error(rejected+' As restantes notas foram processadas quando possível.');
+    if(sent>=50&&state.queue.length)syncAgain=true;
+    {
     }
   };
   try{if(navigator.locks)await navigator.locks.request(STORAGE+'-sync',perform);else await perform();}
-  catch(e){syncError=e.name==='TimeoutError'?'A ligação demorou demasiado. As alterações continuam guardadas neste dispositivo.':e.message||'Sem ligação. As alterações continuam guardadas neste dispositivo.';}
-  finally{syncBusy=false;renderStatus();renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();}
+  catch(e){failed=true;syncError=e.name==='TimeoutError'?'A ligação demorou demasiado. As alterações continuam guardadas neste dispositivo.':e.message||'Sem ligação. As alterações continuam guardadas neste dispositivo.';}
+  finally{syncBusy=false;syncFailures=failed?Math.min(syncFailures+1,4):0;renderStatus();const changed=previousNotes!==JSON.stringify(state.notes);if(changed){renderList();renderNavigation();if(!editing&&selected)renderReader();if(view==='stats')renderStats();if(view==='graph')renderGraph();}if(manual)toast(syncError|| (state.queue.length?'Ainda existem alterações por enviar.':Object.keys(state.conflicts).length?'Existem conflitos por resolver.':'Sincronização concluída.'));const again=syncAgain;syncAgain=false;scheduleSync(again&&!failed?500:failed?Math.min(120000,15000*2**syncFailures):15000);}
 }
 async function updateNote(id,patch){await transaction(s=>{const n=s.notes[id];if(!n)throw Error('Nota não encontrada.');C.enqueue(s,{...n,...patch,DataAtualizacao:new Date().toISOString()});});renderList();if(!editing)renderReader();run(sync);}
 async function trashNote(){const n=state.notes[selected];if(!n)return;if(!await confirmAction('Mover esta nota para o lixo?',`“${n.Titulo}” ficará disponível no lixo e poderá ser restaurada.`,'Mover para o lixo'))return;await updateNote(n.ID,{DeletedAt:new Date().toISOString()});toast('Nota movida para o lixo.');}
@@ -345,7 +362,7 @@ async function historyDialog(){historyItems=state.history[selected]||[];const pa
 async function capture(){const url=urlSafe($('capture-url').value);if(!url)return toast('Introduz um endereço http ou https válido.');$('settings-dialog').close();const u=new URL(url);await openEditor(C.normalize({ID:C.uid(),Titulo:u.hostname.replace(/^www\./,''),Conteudo:'## Ideia principal\n\n\n## Reflexão pessoal\n\n',UrlMedia:url,Estado:'Rascunho',Tipo:'Nota de leitura',Plataforma:/youtube\.com|youtu\.be/.test(u.hostname)?'YouTube':'Artigo'}));dirty=true;await saveDraft();await fetchCover(false,true);}
 async function connect(){const value=$('endpoint').value.trim();let url;try{url=new URL(value);}catch{return toast('Introduz o endereço da aplicação Web.');}if(url.protocol!=='https:'||url.hostname!=='script.google.com'||!/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))return toast('Usa o endereço /exec da aplicação Web do Google Apps Script.');if(demo)return toast('A ligação está desativada na biblioteca de exemplo. Abre a tua biblioteca para configurar.');if(value!==endpoint&&state.queue.length)return toast('Envia ou recupera as alterações pendentes antes de mudar de ligação.');if(value!==endpoint&&Object.keys(state.notes).length){if(!await confirmAction('Mudar de biblioteca?','Será descarregada uma cópia completa antes de abrir os dados do novo endereço.','Guardar cópia e mudar'))return;backup();await transaction(s=>Object.assign(s,C.empty()));}endpoint=value;localStorage.setItem('gnotes_v3_endpoint',value);legacy=false;protocolReady=false;await sync();}
 async function action(name){switch(name){
-  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync();case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
+  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync(true);case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
   case'settings':$('endpoint').value=endpoint;renderStatus();$('settings-dialog').showModal();break;case'connect':return connect();case'backup':return backup();case'zip':return exportZip();case'import':$('import-file').click();break;case'capture':return capture();
   case'pin':await transaction(s=>s.pins=s.pins.includes(selected)?s.pins.filter(id=>id!==selected):[...s.pins,selected]);renderList();renderReader();break;
   case'back':await leaveEditor();document.body.classList.remove('note-open');renderList();break;
@@ -373,8 +390,11 @@ document.addEventListener('keydown',e=>{if(e.target.closest('.graph-node')&&['En
 $('search').oninput=renderList;$('status-filter').onchange=renderList;$('sort').onchange=renderList;
 $('import-file').onchange=e=>{run(()=>importFile(e.target.files[0]));e.target.value='';};
 window.addEventListener('beforeunload',e=>{if(editing&&dirty){e.preventDefault();e.returnValue='';}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&editing&&dirty)run(saveDraft);});
-window.addEventListener('online',()=>run(sync));
+function resumeSync(){if(!document.hidden&&Date.now()-lastSyncAttempt>1500)run(()=>sync());}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(syncTimer);if(editing&&dirty)run(saveDraft);}else resumeSync();});
+window.addEventListener('focus',resumeSync);
+window.addEventListener('pageshow',resumeSync);
+window.addEventListener('online',()=>run(()=>sync()));
 window.addEventListener('storage',e=>{if(e.key!==STORAGE)return;state=load();renderList();renderNavigation();renderStatus();if(!editing&&selected)renderReader();});
-async function init(){seed();setTheme(localStorage.getItem('gnotes_v3_theme')||'light');$('demo-banner').hidden=!demo;const hash=decodeURIComponent(location.hash.replace(/^#note=/,''));selected=state.notes[hash]?hash:active()[0]?.ID||null;renderNavigation();renderStatus();renderList();renderReader();await sync();if(!selected&&active().length){selected=active()[0].ID;renderList();renderReader();}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});setInterval(()=>{if(!document.hidden&&state.queue.length&&!syncBusy)run(sync);},30000);}
+async function init(){seed();setTheme(localStorage.getItem('gnotes_v3_theme')||'light');$('demo-banner').hidden=!demo;const hash=decodeURIComponent(location.hash.replace(/^#note=/,''));selected=state.notes[hash]?hash:active()[0]?.ID||null;renderNavigation();renderStatus();renderList();renderReader();await sync();if(!selected&&active().length){selected=active()[0].ID;renderList();renderReader();}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});scheduleSync();}
 run(init);
