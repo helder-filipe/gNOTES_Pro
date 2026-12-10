@@ -391,8 +391,28 @@ function renderStats(){const notes=active(),connected=new Set();notes.forEach(n=
 async function historyDialog(){historyItems=state.history[selected]||[];const paint=()=>{$('history-content').innerHTML=historyItems.length?historyItems.map((n,i)=>`<div class="history-entry"><strong>${esc(safeDate(n.DataAtualizacao))} · ${esc(n.Titulo)}</strong><pre>${esc(n.Conteudo)}</pre><button data-history="${i}">Recuperar esta versão como rascunho</button></div>`).join(''):'<p>Ainda não existem versões anteriores. As próximas alterações serão guardadas no histórico.</p>';};paint();$('history-dialog').showModal();if(!demo&&protocolReady){try{const result=await apiGet({historyId:selected});if(Array.isArray(result.history)){const seen=new Set();historyItems=[...historyItems,...result.history.map(C.normalize)].filter(n=>{const key=n.Version+':'+n.Conteudo;if(seen.has(key))return false;seen.add(key);return true;});paint();}}catch{toast('A mostrar apenas o histórico deste dispositivo.');}}}
 async function capture(){const url=urlSafe($('capture-url').value);if(!url)return toast('Introduz um endereço http ou https válido.');$('settings-dialog').close();const u=new URL(url);await openEditor(C.normalize({ID:C.uid(),Titulo:u.hostname.replace(/^www\./,''),Conteudo:'## Ideia principal\n\n\n## Reflexão pessoal\n\n',UrlMedia:url,Estado:'Rascunho',Tipo:'Nota de leitura',Plataforma:/youtube\.com|youtu\.be/.test(u.hostname)?'YouTube':'Artigo'}));dirty=true;await saveDraft();await fetchCover(false,true);}
 async function connect(){const value=$('endpoint').value.trim();let url;try{url=new URL(value);}catch{return toast('Introduz o endereço da aplicação Web.');}if(url.protocol!=='https:'||url.hostname!=='script.google.com'||!/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))return toast('Usa o endereço /exec da aplicação Web do Google Apps Script.');if(demo)return toast('A ligação está desativada na biblioteca de exemplo. Abre a tua biblioteca para configurar.');if(value!==endpoint&&state.queue.length)return toast('Envia ou recupera as alterações pendentes antes de mudar de ligação.');if(value!==endpoint&&Object.keys(state.notes).length){if(!await confirmAction('Mudar de biblioteca?','Será descarregada uma cópia completa antes de abrir os dados do novo endereço.','Guardar cópia e mudar'))return;backup();await transaction(s=>Object.assign(s,C.empty()));}endpoint=value;remoteRevision='';snapshotReady=false;remoteNotes=null;noteErrors.clear();localStorage.setItem('gnotes_v3_endpoint',value);legacy=false;protocolReady=false;await sync();}
+async function resolveBatch(choice){
+  if(syncBusy)return toast('A sincronização está em curso.');
+  const ids=Object.keys(state.conflicts);if(!ids.length)return toast('Não existem conflitos.');
+  if($('sync-center-dialog').open)$('sync-center-dialog').close();
+  if(!await confirmAction(choice==='server'?'Usar as versões do servidor?':'Enviar as versões locais?', 'A versão alternativa de cada nota será preservada no histórico local. Serão tratadas apenas notas em conflito com uma versão no servidor. As notas ausentes permanecem protegidas.', 'Confirmar')){return syncCenter();}
+  if(syncJob)await syncJob;
+  const payload=await apiGet();if(!Array.isArray(payload.notes)||payload.protocol!=='gnotes/3')throw Error('Não foi possível confirmar a versão atual do servidor.');
+  const remote=new Map(payload.notes.map(n=>[n.ID,C.normalize(n)]));
+  let count=0;
+  await transaction(s=>{for(const id of ids){const conflict=s.conflicts[id],server=remote.get(id);if(!conflict||!server)continue;
+    const local=s.notes[id]||conflict.local;
+    if(!local)continue;
+    s.history[id]=[structuredClone(local),structuredClone(server),...(s.history[id]||[])].slice(0,30);
+    delete s.conflicts[id];s.queue=s.queue.filter(o=>o.note.ID!==id);s.notes[id]=server;
+    if(choice==='local'&&!C.sameContent(local,server))C.enqueue(s,{...local,ID:id});
+    count++;
+  }});
+  remoteRevision='';renderList();if(!editing&&selected)renderReader();toast(count+' conflitos tratados. As versões alternativas ficaram no histórico.');await syncCenter();
+}
 function paintSyncCenter(){
   const target=$('sync-center-content');if(!target)return;
+  const controls=$('sync-conflict-controls');if(controls){controls.hidden=!Object.keys(state.conflicts).length;controls.querySelectorAll('button').forEach(b=>b.disabled=syncBusy);}
   const btn=$('sync-center-refresh');if(btn){btn.disabled=syncBusy;btn.textContent=syncBusy?'A sincronizar…':'Sincronizar agora';}
   const p=$('sync-center-progress');if(p){const x=syncProgress;p.hidden=!x;if(x){const done=x.phase==='done',total=Math.max(x.total,x.processed),pct=total?Math.round(100*x.processed/total):done?100:0;p.innerHTML='<p role="status"><strong>'+esc(x.phase==='running'?'Sincronização em curso':done?'Sincronização concluída':'Sincronização com pendências')+'</strong></p><progress style="width:100%" max="100" value="'+pct+'"></progress><p>'+x.processed+' / '+total+' operações processadas ('+pct+'%) · '+x.confirmed+' confirmadas · '+x.failed+' falhadas · '+x.conflicts+' conflitos</p><p>'+esc(x.current||'')+'</p>';}}
   const remote=new Map((remoteNotes||[]).map(n=>[n.ID,n]));
@@ -409,7 +429,7 @@ async function syncCenter(){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-sync-open]');if(!b)return;$('sync-center-dialog').close();run(()=>selectNote(b.dataset.syncOpen));});
 async function action(name){switch(name){
-  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync(true);case'sync-center':return syncCenter();case'sync-center-refresh':await sync(true);return paintSyncCenter();case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
+  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync(true);case'sync-center':return syncCenter();case'conflicts-server':return resolveBatch('server');case'conflicts-local':return resolveBatch('local');case'sync-center-refresh':await sync(true);return paintSyncCenter();case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
   case'settings':$('endpoint').value=endpoint;renderStatus();$('settings-dialog').showModal();break;case'connect':return connect();case'backup':return backup();case'zip':return exportZip();case'import':$('import-file').click();break;case'capture':return capture();
   case'pin':await transaction(s=>s.pins=s.pins.includes(selected)?s.pins.filter(id=>id!==selected):[...s.pins,selected]);renderList();renderReader();break;
   case'back':await leaveEditor();document.body.classList.remove('note-open');renderList();break;

@@ -30,12 +30,24 @@
     }
     result.delete(n.ID); return [...result];
   }
+  function sameContent(a,b) {
+    if(!a||!b)return false;
+    const x=normalize(a),y=normalize(b);
+    return fields.filter(f=>!['Version','LastOperation','DataCriacao','DataAtualizacao','TempoDeEdicao','TempoDeLeitura'].includes(f)).every(f=>String(x[f]).replace(/\r\n/g,'\n')===String(y[f]).replace(/\r\n/g,'\n'));
+  }
+  function reconcileIdentical(s,id,local,remote){
+    if(!sameContent(local,remote))return false;
+    if(JSON.stringify(local)!==JSON.stringify(remote))s.history[id]=[structuredClone(local),...(s.history[id]||[])].slice(0,30);
+    s.queue=s.queue.filter(o=>o.note.ID!==id);delete s.conflicts[id];s.notes[id]=normalize(remote);return true;
+  }
   function merge(s, remote) {
     const pending=new Set(s.queue.map(o=>o.note.ID));
     const next={};
     for(const raw of remote) { const n=normalize(raw); if(validId(n.ID))next[n.ID]=n; }
     for(const [id,local] of Object.entries(s.notes)){
-      if(pending.has(id)||s.conflicts[id]){next[id]=local;continue;}
+      if(next[id]&&(pending.has(id)||s.conflicts[id]||Number(local.Version)>=Number(next[id].Version))&&sameContent(local,next[id])){reconcileIdentical(s,id,local,next[id]);continue;}
+      if(s.conflicts[id]){s.conflicts[id].remote=next[id]||null;next[id]=local;continue;}
+      if(pending.has(id)){next[id]=local;continue;}
       if(!next[id]){
         // A restored local note may never have reached the server. Never discard it.
         next[id]=local;
@@ -72,6 +84,7 @@
       if(!s.queue.some(o=>o.note.ID===op.note.ID)) s.notes[op.note.ID]=normalize(result.note);
     } else if(result.status==='conflict') {
       const id=op.note.ID;
+      if(reconcileIdentical(s,id,s.notes[id],result.note))return;
       s.conflicts[id]={local:structuredClone(s.notes[id]),remote:result.note?normalize(result.note):null,message:result.message||'A nota foi alterada noutro dispositivo.'};
       s.queue=s.queue.filter(o=>o.note.ID!==id);
     } else throw Error(result.message||'O servidor não confirmou a gravação.');
@@ -122,6 +135,6 @@
     const level=score>=70?3:score>=50?2:score>=30?1:0;
     return {score,level,label:['🥉 Superficial','🥈 Consistente','🥇 Elevada Qualidade','🏆 Académica / Profunda'][level],parts,rawScore,max,words,editMinutes,readMinutes};
   }
-  const api={fields,normalize,uid,validId,empty,upgrade,restoreBackup,links,merge,enqueue,acknowledge,search,markdown,text,quality};
+  const api={fields,normalize,uid,validId,empty,upgrade,restoreBackup,links,merge,sameContent,enqueue,acknowledge,search,markdown,text,quality};
   if(typeof module!=='undefined'&&module.exports)module.exports=api; else root.GNotesCore=api;
 })(typeof window!=='undefined'?window:this);
