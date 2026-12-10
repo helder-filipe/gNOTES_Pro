@@ -63,7 +63,11 @@ function doGet(e) {
     const notes=gRead(gNotesSheet()).notes.map(x=>x.note),params=e&&e.parameter||{};
     // Read compatibility for older clients. Writes require the new protocol.
     if(params.v!=='3')return gJSON(notes.filter(n=>!n.DeletedAt));
-    const result={protocol:GNOTES.PROTOCOL,notes:notes,receipt:gReceipt(params.operationId,notes),serverTime:new Date().toISOString()};
+    const snapshot=JSON.stringify(notes);
+    const revision=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,snapshot,Utilities.Charset.UTF_8));
+    const result={protocol:GNOTES.PROTOCOL,snapshotVersion:1,revision:revision,receipt:gReceipt(params.operationId,notes),serverTime:new Date().toISOString()};
+    if(params.revision===revision&&!params.operationId&&!params.historyId){result.unchanged=true;return gJSON(result);}
+    result.notes=notes;
     if(params.historyId){const history=gInternal(GNOTES.HISTORY,[],false);result.history=[];if(history&&history.getLastRow()>1){const rows=history.getDataRange().getDisplayValues();const fields=rows[0];result.history=rows.slice(1).filter(row=>String(row[0])===String(params.historyId)).slice(-30).reverse().map(row=>{const note={};fields.forEach((f,i)=>note[f]=row[i]);return note;});}}
     return gJSON(result);
   } catch(error) { return gJSON({protocol:GNOTES.PROTOCOL,status:'error',message:error.message}); }
@@ -110,9 +114,22 @@ function doPost(e) {
     const values=previous?range.getValues()[0]:new Array(data.headers.length).fill('');
     const formulas=previous?range.getFormulas()[0]:[];
     data.fields.forEach((f,i)=>{if(f)values[i]=gCell(note[f]);else if(formulas[i])values[i]=formulas[i];});
+    // Store note fields as literal strings, including Markdown and formula-like text.
+    data.fields.forEach((f,i)=>{if(f)range.getCell(1,i+1).setNumberFormat('@');});
     range.setValues([values]);SpreadsheetApp.flush();
     gRecord(op,'success',note,'');SpreadsheetApp.flush();
     return gJSON({status:'success',note:note,version:note.Version});
-  } catch(error) { return gJSON({status:'error',message:error.message}); }
+  } catch(error) {
+    // Persist validation rejections so no-cors clients can retrieve an explicit receipt.
+    if(op&&op.note&&/^[A-Za-z0-9_-]{8,100}$/.test(op.operationId||'')&&/^[A-Za-z0-9_-]{1,100}$/.test(String(op.note.ID||''))){
+      try{if(!lock.hasLock())lock.waitLock(20000);
+        const notes=gRead(gNotesSheet()).notes.map(x=>x.note);
+        const existing=gReceipt(op.operationId,notes);if(existing)return gJSON(existing);
+        // Only permanently record invalid input, not transient spreadsheet errors.
+        try{gValidate(op);}catch(validation){gRecord(op,'error',null,validation.message);SpreadsheetApp.flush();}
+      }catch(ignored){}
+    }
+    return gJSON({status:'error',message:error.message});
+  }
   finally { if(lock.hasLock())lock.releaseLock(); }
 }
