@@ -15,7 +15,8 @@
 <body>
   <a href="#reader" class="skip">Saltar para a nota</a>
   <div id="app" class="app">
-    <aside class="sidebar" aria-label="Navegação principal">
+    <aside id="main-sidebar" class="sidebar" aria-label="Navegação principal">
+      <button type="button" class="sidebar-close" data-action="menu-close" aria-label="Recolher menu lateral" title="Recolher menu lateral">‹</button>
       <a class="brand" href="./"><img src="logo_simplificado.png" alt=""><span>gNOTES<span class="pro">PRO</span></span></a>
       <button class="primary new-note" data-action="new"><span>＋</span> Nova nota <kbd>Alt N</kbd></button>
       <p class="nav-label">O TEU ESPAÇO</p>
@@ -33,8 +34,9 @@
       <div class="category-head"><p class="nav-label">CATEGORIAS</p><span id="category-count"></span></div>
       <div id="categories" class="categories"></div>
     </aside>
+    <div class="sidebar-backdrop" aria-hidden="true"></div>
     <div class="workspace">
-      <header class="topbar"><button class="icon mobile-menu" data-action="menu" aria-label="Abrir navegação">☰</button><div class="breadcrumb">Biblioteca <span>/</span> <strong id="view-label">Todas as notas</strong></div><div class="top-actions"><button class="quiet" data-action="random">↗ Redescobrir</button><button class="icon" data-action="theme" aria-label="Mudar tema" title="Mudar tema">◐</button></div></header>
+      <header class="topbar"><button id="sidebar-toggle" class="icon mobile-menu" data-action="menu" aria-controls="main-sidebar" aria-expanded="false" aria-label="Abrir menu lateral" title="Abrir menu lateral">☰</button><div class="breadcrumb">Biblioteca <span>/</span> <strong id="view-label">Todas as notas</strong></div><div class="top-actions"><button class="quiet" data-action="random">↗ Redescobrir</button><button class="icon" data-action="theme" aria-label="Mudar tema" title="Mudar tema">◐</button></div></header>
       <div id="demo-banner" class="notice" hidden>Estás a experimentar uma biblioteca de exemplo. As tuas notas não são alteradas. <a href="./">Abrir a minha biblioteca →</a></div>
       <div id="connection-banner" class="notice" hidden></div>
       <div id="draft-banner" class="notice" hidden></div>
