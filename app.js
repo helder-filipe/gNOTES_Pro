@@ -10,7 +10,7 @@ let storageFault=false;
 function load(){try {const raw=localStorage.getItem(STORAGE);return raw?C.upgrade(JSON.parse(raw)):C.empty();}catch(e){storageFault=true;return C.empty();}}
 let state=load(),view='all',category='',selected=null,editing=false,editBaseVersion=0,draftKey='',dirty=false,draftTimer,toastTimer,readingStart=0;
 let endpoint=localStorage.getItem('gnotes_v3_endpoint')||DEFAULT_ENDPOINT;
-let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false;
+let syncAgain=false,syncTimer,lastSyncAttempt=0,syncFailures=0,remoteRevision='',snapshotReady=false,remoteNotes=null;const noteErrors=new Map();
 let syncBusy=false,protocolReady=false,syncError='',legacy=false,reviewSession=null,historyItems=[];
 const labels={all:'Todas as notas',drafts:'Por desenvolver',pinned:'Fixadas',graph:'Mapa de ligações',review:'Rever ideias',stats:'A minha atividade',trash:'Lixo'};
 const date=s=>s?new Intl.DateTimeFormat('pt-PT',{day:'numeric',month:'short'}).format(new Date(s)||new Date()):'Sem data';
@@ -305,15 +305,15 @@ async function sync(manual=false){
     if(legacy){await transaction(s=>C.merge(s,payload));syncError='';return;}
     if(!protocolReady||(!Array.isArray(payload.notes)&&!(payload.unchanged&&remoteRevision&&payload.revision===remoteRevision)))throw Error(payload.message||'O Apps Script ainda não está preparado para esta versão.');
     snapshotReady=payload.snapshotVersion===1;syncError='';
-    if(Array.isArray(payload.notes)){await transaction(s=>C.merge(s,payload.notes));remoteRevision=payload.revision||'';}else await transaction(s=>{s.lastSync=new Date().toISOString();});
+    if(Array.isArray(payload.notes)){remoteNotes=payload.notes.map(C.normalize);await transaction(s=>C.merge(s,payload.notes));remoteRevision=payload.revision||'';}else await transaction(s=>{s.lastSync=new Date().toISOString();});
     let sent=0;const blocked=new Set();let rejected='';
     while(sent<50){state=load();const op=state.queue.find(o=>!blocked.has(o.note.ID));if(!op)break;
       try{await fetch(endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({protocol:'gnotes/3',...op}),signal:AbortSignal.timeout(25000),referrerPolicy:'no-referrer'});}catch(e){/* An interrupted response is ambiguous: read the receipt before retrying. */}
       let receipt;
       for(let i=0;i<3;i++){payload=await apiGet({operationId:op.operationId});receipt=payload.receipt;if(receipt)break;if(i<2)await new Promise(r=>setTimeout(r,700*(i+1)));}
-      if(!receipt){blocked.add(op.note.ID);rejected='Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';sent++;continue;}
-      if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);rejected=receipt.message||'O servidor rejeitou uma nota.';sent++;continue;}
-      await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});remoteRevision=payload.revision||'';sent++;
+      if(!receipt){blocked.add(op.note.ID);rejected='Uma gravação ainda não foi confirmada. As alterações continuam guardadas neste dispositivo.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
+      if(!['success','conflict'].includes(receipt.status)){blocked.add(op.note.ID);rejected=receipt.message||'O servidor rejeitou uma nota.';noteErrors.set(op.note.ID,rejected);sent++;continue;}
+      noteErrors.delete(op.note.ID);if(Array.isArray(payload.notes))remoteNotes=payload.notes.map(C.normalize);await transaction(s=>{C.acknowledge(s,op,receipt);if(Array.isArray(payload.notes))C.merge(s,payload.notes);});remoteRevision=payload.revision||'';sent++;
     }
     if(rejected)throw Error(rejected+' As restantes notas foram processadas quando possível.');
     if(sent>=50&&state.queue.length)syncAgain=true;
@@ -359,9 +359,24 @@ function renderStats(){const notes=active(),connected=new Set();notes.forEach(n=
 }
 async function historyDialog(){historyItems=state.history[selected]||[];const paint=()=>{$('history-content').innerHTML=historyItems.length?historyItems.map((n,i)=>`<div class="history-entry"><strong>${esc(safeDate(n.DataAtualizacao))} · ${esc(n.Titulo)}</strong><pre>${esc(n.Conteudo)}</pre><button data-history="${i}">Recuperar esta versão como rascunho</button></div>`).join(''):'<p>Ainda não existem versões anteriores. As próximas alterações serão guardadas no histórico.</p>';};paint();$('history-dialog').showModal();if(!demo&&protocolReady){try{const result=await apiGet({historyId:selected});if(Array.isArray(result.history)){const seen=new Set();historyItems=[...historyItems,...result.history.map(C.normalize)].filter(n=>{const key=n.Version+':'+n.Conteudo;if(seen.has(key))return false;seen.add(key);return true;});paint();}}catch{toast('A mostrar apenas o histórico deste dispositivo.');}}}
 async function capture(){const url=urlSafe($('capture-url').value);if(!url)return toast('Introduz um endereço http ou https válido.');$('settings-dialog').close();const u=new URL(url);await openEditor(C.normalize({ID:C.uid(),Titulo:u.hostname.replace(/^www\./,''),Conteudo:'## Ideia principal\n\n\n## Reflexão pessoal\n\n',UrlMedia:url,Estado:'Rascunho',Tipo:'Nota de leitura',Plataforma:/youtube\.com|youtu\.be/.test(u.hostname)?'YouTube':'Artigo'}));dirty=true;await saveDraft();await fetchCover(false,true);}
-async function connect(){const value=$('endpoint').value.trim();let url;try{url=new URL(value);}catch{return toast('Introduz o endereço da aplicação Web.');}if(url.protocol!=='https:'||url.hostname!=='script.google.com'||!/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))return toast('Usa o endereço /exec da aplicação Web do Google Apps Script.');if(demo)return toast('A ligação está desativada na biblioteca de exemplo. Abre a tua biblioteca para configurar.');if(value!==endpoint&&state.queue.length)return toast('Envia ou recupera as alterações pendentes antes de mudar de ligação.');if(value!==endpoint&&Object.keys(state.notes).length){if(!await confirmAction('Mudar de biblioteca?','Será descarregada uma cópia completa antes de abrir os dados do novo endereço.','Guardar cópia e mudar'))return;backup();await transaction(s=>Object.assign(s,C.empty()));}endpoint=value;remoteRevision='';snapshotReady=false;localStorage.setItem('gnotes_v3_endpoint',value);legacy=false;protocolReady=false;await sync();}
+async function connect(){const value=$('endpoint').value.trim();let url;try{url=new URL(value);}catch{return toast('Introduz o endereço da aplicação Web.');}if(url.protocol!=='https:'||url.hostname!=='script.google.com'||!/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))return toast('Usa o endereço /exec da aplicação Web do Google Apps Script.');if(demo)return toast('A ligação está desativada na biblioteca de exemplo. Abre a tua biblioteca para configurar.');if(value!==endpoint&&state.queue.length)return toast('Envia ou recupera as alterações pendentes antes de mudar de ligação.');if(value!==endpoint&&Object.keys(state.notes).length){if(!await confirmAction('Mudar de biblioteca?','Será descarregada uma cópia completa antes de abrir os dados do novo endereço.','Guardar cópia e mudar'))return;backup();await transaction(s=>Object.assign(s,C.empty()));}endpoint=value;remoteRevision='';snapshotReady=false;remoteNotes=null;noteErrors.clear();localStorage.setItem('gnotes_v3_endpoint',value);legacy=false;protocolReady=false;await sync();}
+function paintSyncCenter(){
+  const target=$('sync-center-content');if(!target)return;
+  const remote=new Map((remoteNotes||[]).map(n=>[n.ID,n]));
+  const local=Object.values(state.notes).filter(n=>!n.DeletedAt);
+  const missing=remoteNotes?local.filter(n=>!remote.has(n.ID)):[];
+  const pending=new Set(state.queue.map(o=>o.note.ID));
+  const affected=Object.values(state.notes).filter(n=>pending.has(n.ID)||state.conflicts[n.ID]||missing.some(m=>m.ID===n.ID));
+  target.innerHTML='<p>Notas locais: <strong>'+local.length+'</strong> · Notas no servidor: <strong>'+(remoteNotes?remoteNotes.filter(n=>!n.DeletedAt).length:'Por verificar')+'</strong></p><p>Ausentes no servidor: '+(remoteNotes?missing.length:'Por verificar')+' · Notas por enviar: '+pending.size+' · Conflitos: '+Object.keys(state.conflicts).length+'</p><p>'+esc(syncError||'')+'</p>'+affected.map(n=>'<div class="history-entry"><strong>'+esc(n.Titulo)+'</strong><p>'+esc([missing.some(m=>m.ID===n.ID)?'Ausente no servidor':'',pending.has(n.ID)?'Por enviar':'',state.conflicts[n.ID]?'Conflito':'',noteErrors.get(n.ID)||''].filter(Boolean).join(' · '))+'</p><button type="button" data-sync-open="'+esc(n.ID)+'">Abrir nota</button></div>').join('');
+}
+async function syncCenter(){
+  if($('settings-dialog').open)$('settings-dialog').close();
+  const d=$('sync-center-dialog');paintSyncCenter();if(!d.open)d.showModal();
+  await sync(true);paintSyncCenter();
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-sync-open]');if(!b)return;$('sync-center-dialog').close();run(()=>selectNote(b.dataset.syncOpen));});
 async function action(name){switch(name){
-  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync(true);case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
+  case'repair-cover':return editing?fetchCover(true):fetchReaderCover();case'cover':return editing?fetchCover():fetchReaderCover();case'new':return newNote();case'edit':return openEditor(state.notes[selected]);case'save':return saveNote();case'sync':return sync(true);case'sync-center':return syncCenter();case'sync-center-refresh':await sync(true);return paintSyncCenter();case'trash':return trashNote();case'restore':return restore();case'keep-both':return resolveConflict(true);case'use-remote':return resolveConflict(false);
   case'settings':$('endpoint').value=endpoint;renderStatus();$('settings-dialog').showModal();break;case'connect':return connect();case'backup':return backup();case'zip':return exportZip();case'import':$('import-file').click();break;case'capture':return capture();
   case'pin':await transaction(s=>s.pins=s.pins.includes(selected)?s.pins.filter(id=>id!==selected):[...s.pins,selected]);renderList();renderReader();break;
   case'back':await leaveEditor();document.body.classList.remove('note-open');renderList();break;

@@ -33,11 +33,24 @@
   function merge(s, remote) {
     const pending=new Set(s.queue.map(o=>o.note.ID));
     const next={};
-    for(const raw of remote) { const n=normalize(raw); if(n.ID)next[n.ID]=n; }
-    for(const id of new Set([...pending,...Object.keys(s.conflicts)])) if(s.notes[id])next[id]=s.notes[id];
-    s.notes=next;
-    s.lastSync=new Date().toISOString();
-    return s;
+    for(const raw of remote) { const n=normalize(raw); if(validId(n.ID))next[n.ID]=n; }
+    for(const [id,local] of Object.entries(s.notes)){
+      if(pending.has(id)||s.conflicts[id]){next[id]=local;continue;}
+      if(!next[id]){
+        // A restored local note may never have reached the server. Never discard it.
+        next[id]=local;
+        if(!local.DeletedAt&&validId(id)&&local.Titulo.trim()){
+          const operationId=uid(),note=normalize({...local,Version:1,LastOperation:operationId});
+          next[id]=note;s.queue.push({operationId,baseVersion:0,note:structuredClone(note),createdAt:new Date().toISOString()});
+        }
+      }else if(Number(local.Version)>Number(next[id].Version)){
+        // An imported newer version must be reviewed rather than overwritten silently.
+        s.conflicts[id]={local:structuredClone(local),remote:next[id],message:'A versão local é mais recente do que a versão do servidor.'};next[id]=local;
+      }else if(Number(local.Version)===Number(next[id].Version)&&local.Conteudo!==next[id].Conteudo){
+        s.conflicts[id]={local:structuredClone(local),remote:next[id],message:'O conteúdo local e o do servidor diferem na mesma versão.'};next[id]=local;
+      }
+    }
+    s.notes=next;s.lastSync=new Date().toISOString();return s;
   }
   function enqueue(s,raw,operationId=uid()) {
     const note=normalize(raw);
