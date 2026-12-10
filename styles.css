@@ -29,3 +29,8 @@ html[data-theme=sepia]{color-scheme:light;--bg:#efe5d3;--surface:#fff8e9;--surfa
 .sidebar-close{position:absolute;top:8px;right:9px;width:32px;height:32px;padding:0;display:grid;place-items:center;background:transparent;color:var(--sidebar-text);border:1px solid #ffffff30;font-size:26px;line-height:1;border-radius:7px}.sidebar-close:hover{background:#ffffff16}.sidebar{padding-top:46px}.topbar .mobile-menu{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:38px;height:38px;font-size:23px;margin-right:8px}.topbar .breadcrumb{margin-right:auto}.sidebar-backdrop{display:none}
 @media(min-width:901px){body.sidebar-collapsed .sidebar{display:none}body.sidebar-collapsed .workspace{margin-left:0;width:100%}}
 @media(max-width:900px){.sidebar{width:min(280px,85vw);visibility:hidden;transition:transform .18s ease,visibility .18s}.menu-open:not(.zen) .sidebar{visibility:visible}.menu-open:not(.zen) .sidebar-backdrop{display:block;position:fixed;inset:0;background:#071e2540;z-index:9}.topbar .mobile-menu{margin-right:0}}
+
+/* Prevent iOS Safari focus zoom without disabling accessible pinch zoom. */
+@media (max-width:900px), (pointer:coarse){
+  input,textarea,select,[contenteditable="true"],[contenteditable="plaintext-only"]{font-size:16px!important;}
+}
