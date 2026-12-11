@@ -34,3 +34,6 @@ html[data-theme=sepia]{color-scheme:light;--bg:#efe5d3;--surface:#fff8e9;--surfa
 @media (max-width:900px), (pointer:coarse){
   input,textarea,select,[contenteditable="true"],[contenteditable="plaintext-only"]{font-size:16px!important;}
 }
+
+/* Cross-platform category autocomplete, independent of native datalist. */
+.category-picker{position:relative;min-width:0}.category-picker>label{display:block;margin-bottom:6px}.category-suggestions{position:relative;max-height:220px;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:8px;background:var(--surface);margin-top:4px;box-shadow:var(--shadow)}.category-suggestions[hidden]{display:none}.category-suggestions button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 12px;min-height:44px;background:var(--surface);color:var(--text);font-size:16px;overflow-wrap:anywhere;white-space:normal}.category-suggestions button:last-child{border-bottom:0}.category-suggestions button:hover,.category-suggestions button[aria-selected="true"]{background:var(--accent-soft)}
