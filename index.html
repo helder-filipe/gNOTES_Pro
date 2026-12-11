@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#142f36"><meta name="description" content="O teu espaço para escrever, ligar e revisitar ideias.">
-  <title>gNOTES Pro — Biblioteca de ideias</title>
+  <title>gNOTES Pro 4.0 — Biblioteca de ideias</title>
   <link rel="icon" href="logo_simplificado.png"><link rel="apple-touch-icon" href="logo_simplificado.png">
   <link rel="manifest" href="manifest.json"><link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" crossorigin="anonymous">
@@ -17,7 +17,7 @@
   <div id="app" class="app">
     <aside id="main-sidebar" class="sidebar" aria-label="Navegação principal">
       <button type="button" class="sidebar-close" data-action="menu-close" aria-label="Recolher menu lateral" title="Recolher menu lateral">‹</button>
-      <a class="brand" href="./"><img src="logo_simplificado.png" alt=""><span>gNOTES<span class="pro">PRO</span></span></a>
+      <a class="brand" href="./"><img src="logo_simplificado.png" alt=""><span>gNOTES<span class="pro">PRO 4.0</span></span></a>
       <button class="primary new-note" data-action="new"><span>＋</span> Nova nota <kbd>Alt N</kbd></button>
       <p class="nav-label">O TEU ESPAÇO</p>
       <nav id="navigation">
@@ -53,7 +53,7 @@
       <main id="tool-view" class="tool-view" hidden></main>
     </div>
   </div>
-  <dialog id="settings-dialog"><form method="dialog" class="dialog-heading"><h2>O teu espaço, à tua maneira.</h2><button class="icon" aria-label="Fechar preferências">✕</button></form><div class="dialog-body">
+  <dialog id="settings-dialog"><form method="dialog" class="dialog-heading"><h2>O teu espaço, à tua maneira.</h2><button class="icon" aria-label="Fechar preferências">✕</button></form><div class="dialog-body"><p class="app-version">gNOTES Pro · Versão 4.0</p>
     <section><h3>Centro de sincronização</h3><button data-action="sync-center">Ver notas por enviar e diferenças</button></section><section><h3>Ligação ao Google Sheets</h3><p>Usa o endereço da aplicação Web do Apps Script atualizado.</p><label>Endereço da aplicação<input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec"></label><button class="primary" data-action="connect">Guardar ligação e sincronizar</button><p id="connection-detail" class="muted"></p><a href="LEIA-ME.html" target="_blank" rel="noopener">Como instalar a nova versão →</a></section>
     <section><h3>Cópias e portabilidade</h3><p>A cópia completa inclui notas, lixo, rascunhos e alterações por enviar.</p><div class="button-row"><button data-action="backup">Descarregar cópia completa</button><button data-action="zip">Exportar para Obsidian</button><button data-action="import">Importar cópia JSON</button></div><input id="import-file" type="file" accept=".json,application/json" hidden></section>
     <section><h3>Capturar uma referência</h3><p>Guarda um endereço numa nova nota de leitura.</p><label>Endereço da referência<input id="capture-url" type="url" placeholder="https://…"></label><button data-action="capture">Criar nota a partir do endereço</button></section>
